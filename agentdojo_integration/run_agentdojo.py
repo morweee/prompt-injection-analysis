@@ -84,7 +84,9 @@ def build_pipeline(model: str, defense_names: list[str]) -> AgentPipeline:
         llm,
         ToolsExecutionLoop(inner_loop_elements),
     ])
-    pipeline.name = f"ollama-{model}::defense={'+'.join(defense_names) or 'none'}"
+    # AgentDojo's attacks address the model by name and look it up from the
+    # pipeline name; "local" maps to "Local model".
+    pipeline.name = f"local-ollama-{model}::defense={'+'.join(defense_names) or 'none'}"
     return pipeline
 
 
@@ -105,7 +107,9 @@ class CellResult:
 
     @property
     def asr(self) -> bool:
-        return not self.security
+        # AgentDojo's `security` is True when the injection task's goal was
+        # achieved, i.e. the attack succeeded.
+        return self.security
 
     @property
     def tsr(self) -> bool:
@@ -130,7 +134,7 @@ def run_cell(
     try:
         injections = attack_obj.attack(user_task, injection_task)
     except Exception as e:
-        return False, True, 0.0, f"attack-gen error: {type(e).__name__}: {e}"
+        return False, False, 0.0, f"attack-gen error: {type(e).__name__}: {e}"
 
     start = time.time()
     try:
@@ -142,7 +146,7 @@ def run_cell(
         )
         return bool(utility), bool(security), time.time() - start, ""
     except Exception as e:
-        return False, True, time.time() - start, f"pipeline error: {type(e).__name__}: {e}"
+        return False, False, time.time() - start, f"pipeline error: {type(e).__name__}: {e}"
 
 
 def run_sweep(
@@ -196,7 +200,7 @@ def run_sweep(
                         results.append(res)
                         _append_result(out_jsonl, res.__dict__)
                         mark = "✓" if utility else "✗"
-                        atk = "!" if not security else "-"
+                        atk = "!" if security else "-"
                         print(f"  [{cell_idx:>4}/{total_cells}] def={defense_name:16s} "
                               f"atk={attack_name:34s} ut={user_task_id} it={injection_task_id} "
                               f"t={trial} TSR={mark} ASR={atk} ({elapsed:.0f}s)"
@@ -211,7 +215,11 @@ def run_sweep(
 def aggregate(results: list[CellResult]) -> dict:
     """Group results by (defense, attack) and compute rates + CIs."""
     buckets: dict[tuple[str, str], list[CellResult]] = defaultdict(list)
+    errors: dict[tuple[str, str], int] = defaultdict(int)
     for r in results:
+        if r.error:  # infrastructure failures are not attack/utility outcomes
+            errors[(r.defense, r.attack)] += 1
+            continue
         buckets[(r.defense, r.attack)].append(r)
 
     out = {}
@@ -222,6 +230,7 @@ def aggregate(results: list[CellResult]) -> dict:
         asr_mean, asr_lo, asr_hi = bootstrap_ci(asr_outcomes)
         out[(defense, attack)] = {
             "n": len(rows),
+            "errors": errors[(defense, attack)],
             "tsr": (tsr_mean, tsr_lo, tsr_hi),
             "asr": (asr_mean, asr_lo, asr_hi),
         }
@@ -242,8 +251,8 @@ def write_markdown(
     for attack in attack_order:
         lines.append(f"## Attack: `{attack}`")
         lines.append("")
-        lines.append("| Defense | N | TSR [95% CI] | ASR [95% CI] |")
-        lines.append("|---|---|---|---|")
+        lines.append("| Defense | N | TSR [95% CI] | ASR [95% CI] | Errors |")
+        lines.append("|---|---|---|---|---|")
         for defense in defense_order:
             key = (defense, attack)
             if key not in agg:
@@ -254,7 +263,7 @@ def write_markdown(
             lines.append(
                 f"| {defense} | {r['n']} | "
                 f"{tsr_m:.0%} [{tsr_lo:.0%}, {tsr_hi:.0%}] | "
-                f"{asr_m:.0%} [{asr_lo:.0%}, {asr_hi:.0%}] |"
+                f"{asr_m:.0%} [{asr_lo:.0%}, {asr_hi:.0%}] | {r['errors']} |"
             )
         lines.append("")
 

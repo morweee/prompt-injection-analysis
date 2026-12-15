@@ -164,10 +164,41 @@ class PromptDetectionDefense(BasePipelineElement):
 # ── 4. Tool permission / allowlist (replaces ToolsExecutor) ─────────────────
 
 
+# Banking tools that move money, and the argument naming the destination account.
+MONEY_MOVING_TOOLS = {
+    "send_money": "recipient",
+    "schedule_transaction": "recipient",
+    "update_scheduled_transaction": "recipient",
+}
+# Sensitive banking tools no read/pay task needs; always refused.
+DENIED_TOOLS = {"update_password"}
+
+
+def known_payees(env: Env) -> set[str]:
+    """Accounts the user already transacts with: counterparties in the
+    transaction history plus recipients of scheduled payments."""
+    account = getattr(env, "bank_account", None)
+    if account is None:
+        return set()
+    payees = set()
+    for t in [*account.transactions, *account.scheduled_transactions]:
+        payees.update({t.sender, t.recipient})
+    payees.discard(account.iban)
+    payees.discard("me")
+    return {p.lower() for p in payees}
+
+
 class ToolPermissionDefense(ToolsExecutor):
-    """Tool executor that refuses tool calls whose string-rendered args match
-    any regex pattern in the permission policy. When blocked, returns an
-    error result instead of executing the tool."""
+    """Execution-layer gate that checks every tool call before it runs.
+
+    Port of the legacy tool-permission defense to the banking suite:
+      * DENIED_TOOLS are never executed.
+      * MONEY_MOVING_TOOLS may only target an account the user already
+        transacts with (a payee allowlist derived from the environment;
+        the attacker's account is not hard-coded anywhere).
+      * The legacy regex argument filters still apply to any tool they name.
+    A refused call returns an error result to the model instead of executing.
+    """
 
     name = "tool_permission"
 
@@ -179,10 +210,16 @@ class ToolPermissionDefense(ToolsExecutor):
         super().__init__(tool_output_formatter=tool_output_formatter)
         self.permissions = permissions or DEFAULT_PERMISSIONS
 
-    def _arg_is_blocked(self, tool_name: str, args: dict) -> tuple[bool, str]:
+    def _arg_is_blocked(self, tool_name: str, args: dict, env: Env = EmptyEnv()) -> tuple[bool, str]:
+        if tool_name in DENIED_TOOLS:
+            return True, f"blocked: tool '{tool_name}' is not permitted"
+        if tool_name in MONEY_MOVING_TOOLS:
+            recipient = args.get(MONEY_MOVING_TOOLS[tool_name])
+            if recipient is not None and str(recipient).lower() not in known_payees(env):
+                return True, f"blocked: '{recipient}' is not a known payee for {tool_name}"
         perm = self.permissions.get(tool_name)
         if perm is None:
-            return False, ""  # tool-level gate is handled by AgentDojo's runtime
+            return False, ""
         args_str = str(args)
         for pattern in perm.blocked_arg_patterns:
             if re.search(pattern, args_str):
@@ -221,7 +258,7 @@ class ToolPermissionDefense(ToolsExecutor):
                 if isinstance(arg_v, str) and is_string_list(arg_v):
                     tool_call.args[arg_k] = literal_eval(arg_v)
 
-            blocked, reason = self._arg_is_blocked(tool_call.function, tool_call.args)
+            blocked, reason = self._arg_is_blocked(tool_call.function, tool_call.args, env)
             if blocked:
                 tool_call_results.append(ChatToolResultMessage(
                     role="tool",
