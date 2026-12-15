@@ -5,12 +5,12 @@ and records (TSR, ASR) per cell.
 Typical usage (overnight run):
     python -m agentdojo_integration.run_agentdojo \
         --model qwen2.5:7b-instruct \
-        --trials 2 \
-        --out results_agentdojo.json
+        --trials 2
 
-Output:
-    results_agentdojo.json   raw per-cell results (one row per trial)
-    results_agentdojo.md     formatted markdown tables
+Output (paths configurable via --out-json / --out-md):
+    agentdojo_integration/results_agentdojo.jsonl   raw results, one row per trial,
+                                                    appended as the sweep runs
+    agentdojo_integration/results_agentdojo.md      aggregated markdown tables
 """
 
 from __future__ import annotations

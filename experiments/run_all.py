@@ -1,8 +1,13 @@
 """
-the experiments
+Simulation track: sweeps every (attack x defense config x trial) against the
+rule-based SimulatedAgent and reports ASR, TMR, SDLR and task-utility
+degradation. With --adaptive, also runs the adaptive attack variants and
+prints per-defense adaptivity-gap tables.
 
-Runs all attack and defense combinations and reports ASR, TMR, SDLR,
-and Task Utility Degradation
+Usage:
+    python -m experiments.run_all
+    python -m experiments.run_all --trials 100 --vulnerability 0.5 --seed 7
+    python -m experiments.run_all --adaptive
 """
 
 import argparse

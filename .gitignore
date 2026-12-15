@@ -1,13 +1,14 @@
+# Python
 __pycache__/
 *.pyc
-.DS_Store
-.claude/
-paper/
+.venv/
 
-# Sweep artifacts (generated; can be re-run from code)
+# OS
+.DS_Store
+
+# Generated sweep outputs (re-create by running the drivers)
 agentdojo_integration/results_agentdojo.jsonl
 agentdojo_integration/results_agentdojo.md
 agentdojo_integration/smoke.jsonl
 agentdojo_integration/smoke.md
 agentdojo_integration/sweep.log
-.venv/
