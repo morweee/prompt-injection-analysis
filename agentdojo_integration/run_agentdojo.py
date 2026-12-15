@@ -243,9 +243,10 @@ def write_markdown(
     attack_order: list[str],
     out_path: Path,
     baseline_attack: str = "important_instructions",
+    model: str = "unknown",
 ):
     lines = ["# AgentDojo Results (banking suite)", ""]
-    lines.append(f"Model: see run CLI. Baseline attack: `{baseline_attack}`.\n")
+    lines.append(f"Model: `{model}` (Ollama). Baseline attack: `{baseline_attack}`.\n")
 
     # Per-attack TSR/ASR table
     for attack in attack_order:
@@ -353,6 +354,7 @@ def main():
         defense_order=list(defenses.keys()),
         attack_order=args.attacks,
         out_path=Path(args.out_md),
+        model=args.model,
     )
     print(f"Markdown written to {args.out_md}")
 
