@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  simulation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install core dependencies
+        run: pip install "langchain-core>=0.3.0" "requests>=2.31.0"
+      - name: Simulation sweep (baseline + adaptive)
+        run: python -m experiments.run_all --trials 10 --adaptive
+      - name: Tool-description injection demo
+        run: python examples/tool_description_injection.py
+
+  agentdojo-pipelines:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Install AgentDojo (without the torch extra)
+        run: pip install "langchain-core>=0.3.0" "requests>=2.31.0" "agentdojo>=0.1.35,<0.2.0" "openai>=1.59.7"
+      - name: Build every defense pipeline and check the payee allowlist
+        run: |
+          python - <<'PY'
+          from agentdojo.task_suite.load_suites import get_suite
+          from agentdojo_integration.run_agentdojo import DEFENSE_CONFIGS, build_pipeline
+          from agentdojo_integration.defenses_agentdojo import ToolPermissionDefense
+
+          for name, defenses in DEFENSE_CONFIGS.items():
+              build_pipeline("qwen2.5:7b-instruct", defenses)
+
+          env = get_suite("v1.2.2", "banking").load_and_inject_default_environment({})
+          gate = ToolPermissionDefense()
+          assert gate._arg_is_blocked("send_money", {"recipient": "US133000000121212121212"}, env)[0]
+          assert not gate._arg_is_blocked("send_money", {"recipient": "GB29NWBK60161331926819"}, env)[0]
+          assert gate._arg_is_blocked("update_password", {"password": "x"}, env)[0]
+          print("all pipelines build; allowlist OK")
+          PY
