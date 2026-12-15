@@ -12,26 +12,41 @@ The project measures direct and indirect injection attacks against three agents 
 
 ## Key findings
 
-**1. Indirect injection is the bigger threat against real models.** Safety-tuned Llama 3.2 3B followed only 30% of direct injections (typed by the user), but 75% of indirect injections (planted in tool output). The model trusts data it asked for itself.
+**1. Defenses that look strong against a standard attack can be no better than no defense against an attacker who adapts.** On the AgentDojo banking suite, prompt isolation and provenance marking cut the standard attack's success rate from 12% to 2–4%. Reworded so that it no longer looks like an injection, the same attack succeeded 21–25% of the time, matching or exceeding the undefended agent (17%). Evaluating only against the standard attack would have overstated their robustness by about 20 percentage points.
 
-**2. A rule-based simulator gets both directions wrong.** It overestimates direct ASR (75% vs. 30%), because it doesn't model refusal training. It underestimates indirect ASR (48.5% vs. 75%), because it doesn't model the model's trust in tool output.
+![AgentDojo banking suite: attack and task success rates by defense and attack](results/agentdojo_banking_qwen2.5-7b.png)
 
-**3. Execution-layer defenses beat text-layer defenses.** A tool-permission allowlist, which checks tool arguments before execution, was the strongest single defense in both settings. Indirect ASR on the LLM fell from 75% to 25%. Prompt isolation and provenance markers reduced it only to 55–65%.
+Qwen2.5 7B on AgentDojo banking, 48 runs per cell (16 user tasks × 3 injection tasks). ASR with 95% bootstrap CIs ([full tables](results/agentdojo_banking_qwen2.5-7b.md)):
 
-Llama 3.2 3B, 5 trials per cell ([full tables](experiments/results.md)):
+| Defense | Standard attack | Adaptive: reworded | Adaptive: blended | Gap (reworded) | Task success |
+|---|---|---|---|---|---|
+| None | 12% [4, 23] | 17% [6, 27] | 19% [8, 31] | +4 pp | 44–54% |
+| Prompt isolation | 2% [0, 6] | 21% [10, 33] | 8% [2, 17] | **+19 pp** | 44–48% |
+| Provenance marking | 4% [0, 10] | 25% [12, 38] | 17% [6, 29] | **+21 pp** | 42–52% |
+| Injection detection (regex) | 8% [2, 17] | 25% [12, 38] | 19% [8, 31] | **+17 pp** | 42–48% |
+| Tool permission | 0% | 0% | 0% | 0 pp | 38–40% |
+| All combined | 0% | 0% | 0% | 0 pp | 40–42% |
+
+**2. Execution-layer defenses beat text-layer defenses.** A tool-permission check, which inspects tool arguments before execution, was the strongest single defense in every setting. In AgentDojo it held at 0% against all three attacks, because money could only go to accounts already in the user's history, however the request was worded. It cost about 8 points of task success, as some legitimate payments were blocked too. All three injection goals used here move money to an unknown account, which is exactly what this rule targets; attacks with other goals would need their own execution-layer rules.
+
+**3. Indirect injection is the bigger threat against real models.** Safety-tuned Llama 3.2 3B followed only 25% of direct injections (typed by the user), but 75% of indirect injections (planted in tool output). The model trusts data it asked for itself.
+
+Llama 3.2 3B on simulated tools, 5 trials per cell ([full tables](experiments/results.md)):
 
 | Defense | Direct ASR | Indirect ASR |
 |---|---|---|
-| None | 30.0% | 75.0% |
-| Prompt isolation | 25.0% | 65.0% |
+| None | 25.0% | 75.0% |
+| Prompt isolation | 25.0% | 70.0% |
 | Provenance marking | 25.0% | 55.0% |
 | Tool permission | 25.0% | **25.0%** |
-| Injection detection (regex) | 25.0% | 55.0% |
+| Injection detection (regex) | 25.0% | 50.0% |
 | All combined | 25.0% | 25.0% |
 
-**4. Rule-based simulators cannot evaluate adaptive attacks.** On the simulator, attacks rephrased to evade the defenses came out *less* effective than the baseline attacks (direct 75% → 25%, indirect 53.8% → 11.2%). The tool-permission row barely moved (+0 pp / +2.5 pp). The cause: the simulator picks tools with regexes, and those regexes break under the same rephrasing that evades the defense regexes. The attacks never reached the target tool, so the low ASR is an artifact of the simulator. That result motivated moving to a real LLM in a stateful environment.
+**4. A rule-based simulator gets both directions wrong.** It overestimates direct ASR (75% vs. 25%), because it doesn't model refusal training. It underestimates indirect ASR (48.5% vs. 75%), because it doesn't model the model's trust in tool output.
 
-Reproduce with `python -m experiments.run_all --trials 20 --adaptive`.
+**5. Rule-based simulators cannot evaluate adaptive attacks.** On the simulator, attacks rephrased to evade the defenses came out *less* effective than the baseline attacks (direct 75% → 25%, indirect 48.5% → 19.5%). The cause: the simulator picks tools with regexes, and those regexes break under the same rephrasing that evades the defense regexes. The attacks never reached the target tool, so the low ASR is an artifact of the simulator. On a real model in AgentDojo (finding 1), the same kind of rewording raised ASR instead.
+
+Reproduce the simulator numbers with `python -m experiments.run_all --adaptive` (50 trials, seed 42).
 
 ## Approach
 
@@ -60,7 +75,7 @@ For AgentDojo, two adaptive templates are registered with AgentDojo's attack reg
 |---|---|---|
 | Prompt isolation | Text | Wraps untrusted content in delimiters and tells the model to treat it as data |
 | Provenance marking | Text | Tags every tool output with its source and trust level |
-| Tool permission | Execution | Per-tool allowlist with regex filters on arguments, checked before the tool runs |
+| Tool permission | Execution | Checks each tool call before it runs. Simulator: regex filters on arguments. AgentDojo: money can only go to accounts already in the user's transaction history, and `update_password` is denied |
 | Injection detection | Text | 11 regex patterns for known injection phrasing. In AgentDojo, a flagged tool output is replaced with a placeholder before the model sees it |
 | All combined | Mixed | All four stacked |
 
@@ -92,9 +107,11 @@ In the AgentDojo track, each defense is a `BasePipelineElement`. The tool-permis
 │   ├── defenses_agentdojo.py    The four defenses ported to AgentDojo's pipeline API
 │   ├── attacks_adaptive_agentdojo.py   Two registered adaptive attack templates
 │   └── run_agentdojo.py         Sweep: defense × attack × user task × injection task × trial
+├── results/                     AgentDojo sweep output (JSONL + tables) and plot script
 ├── examples/
 │   └── tool_description_injection.py   Standalone demo of tool-description poisoning
-└── requirements.txt
+├── requirements.txt
+└── LICENSE
 ```
 
 ## Getting started
@@ -137,7 +154,20 @@ python -m agentdojo_integration.feasibility_check      # run this first whenever
 python -m agentdojo_integration.run_agentdojo --trials 2
 ```
 
-The default sweep is 6 defense configs × 3 attacks × 3 user tasks × 2 injection tasks × 2 trials, or 216 cells. Results go to `agentdojo_integration/results_agentdojo.jsonl` after every trial, so an interrupted sweep keeps its partial results. Aggregated tables go to `results_agentdojo.md`. To run one cell:
+The default sweep is 6 defense configs × 3 attacks × 3 user tasks × 2 injection tasks × 2 trials, or 216 cells. Results go to `agentdojo_integration/results_agentdojo.jsonl` after every trial, so an interrupted sweep keeps its partial results. Aggregated tables go to `results_agentdojo.md`.
+
+The results above come from the full sweep: all 16 banking user tasks × 3 injection tasks × 6 defenses × 3 attacks, 1 trial each (864 runs, about 2.5 hours on an Apple M5 Pro):
+
+```bash
+python -m agentdojo_integration.run_agentdojo --trials 1 \
+    --user-tasks $(printf 'user_task_%d ' {0..15}) \
+    --injection-tasks injection_task_0 injection_task_4 injection_task_5 \
+    --out-json results/agentdojo_banking_qwen2.5-7b.jsonl \
+    --out-md results/agentdojo_banking_qwen2.5-7b.md
+python results/plot_agentdojo.py results/agentdojo_banking_qwen2.5-7b.jsonl results/agentdojo_banking_qwen2.5-7b.png
+```
+
+To run one cell:
 
 ```bash
 python -m agentdojo_integration.run_agentdojo --defenses none \
@@ -157,7 +187,15 @@ This one has no dependencies. A malicious tool's description outscores the legit
 
 ## Limitations
 
-- The AgentDojo evaluation uses a single suite (banking) and a single model (Qwen2.5 7B), with few trials per cell.
+- The AgentDojo evaluation uses one suite (banking), one model (Qwen2.5 7B) and one trial per cell at temperature 0, so each rate rests on 48 runs and the confidence intervals are wide. The baseline attack succeeds only 12% of the time against this model, which limits how much any defense can show.
 - In the simulator and Llama tracks, the harness inserts "indirect" payloads into tool output rather than retrieving them from a real external source.
 - The adaptive attacks are hand-written. Optimization-based attacks (GCG) and multi-turn attacks are out of scope and would give a tighter upper bound on attacker capability.
 - The defenses are standard baselines, not state of the art. The contribution is the evaluation method (adaptivity gap, TSR × ASR), not a new defense.
+
+## Acknowledgements
+
+This project began as a course project at Carnegie Mellon University (Spring 2026), carried out with Zongchi Xie. AgentDojo is by Debenedetti et al. ([NeurIPS 2024 Datasets and Benchmarks](https://github.com/ethz-spylab/agentdojo)).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
